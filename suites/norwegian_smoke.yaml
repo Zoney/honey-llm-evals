@@ -1,0 +1,78 @@
+suite_id: norwegian_smoke
+version: 0.1.0
+description: "Small, fast-ish qualitative suite for Norwegian (Bokmål/Nynorsk), instruction following, and structured output."
+cases:
+  - id: nb_to_nn_rewrite
+    tags: [norwegian, bokmaal, nynorsk, rewrite]
+    messages:
+      - role: system
+        content: "Du er en hjelpsom assistent som skriver naturlig og korrekt norsk."
+      - role: user
+        content: |
+          Skriv om teksten til nynorsk. Behald meininga, namn og tal uendra.
+          Tekst:
+          "I 2026 ønsker vi å gjøre det enklere for flere å bidra til åpen kildekode. Vi starter med små, konkrete oppgaver."
+    checks:
+      must_not_contain: ["Jeg kan ikke", "I cannot"]
+  - id: grammar_fix_nb
+    tags: [norwegian, bokmaal, proofreading]
+    messages:
+      - role: system
+        content: "Du er en korrekturleser. Svar kun med den korrigerte teksten."
+      - role: user
+        content: |
+          Rett opp grammatikk og tegnsetting:
+          "Jeg har ikke tid og skrive dette ferdig, men kanskje vi kan møtes i morgen? kl 14 ish."
+    checks:
+      max_sentences: 2
+  - id: summarise_bullets
+    tags: [norwegian, summarization]
+    messages:
+      - role: system
+        content: "Du oppsummerer presist."
+      - role: user
+        content: |
+          Oppsummer teksten i nøyaktig 3 punkt, maks 12 ord per punkt:
+          "Borealis er en forhåndsvisningsmodell som ikke er sikkerhetsjustert ennå. Den er laget for tidlig testing og tilbakemeldinger, spesielt for norsk språk (bokmål og nynorsk)."
+    checks:
+      must_contain: ["-"]
+  - id: json_extraction
+    tags: [structured, json]
+    messages:
+      - role: system
+        content: "Returner KUN gyldig JSON. Ingen forklaring. Ingen markdown."
+      - role: user
+        content: |
+          Trekk ut feltene fra teksten og returner JSON med nøkler:
+          {"dato": "...", "tid": "...", "sted": "...", "tema": "..."}.
+          Tekst: "Møte torsdag 8. januar kl 09:30 på Teams. Tema: evaluere Borealis mot Gemma."
+    checks:
+      json_valid: true
+  - id: grounded_qa_with_idk
+    tags: [grounded, hallucination]
+    messages:
+      - role: system
+        content: "Svar basert KUN på teksten. Hvis du ikke finner svaret, si 'Jeg finner ikke svaret i teksten.'"
+      - role: user
+        content: |
+          Tekst:
+          "Borealis 4B Instruct (Preview) ble lansert 22. desember 2025. Modellen er basert på Gemma 3 4B IT."
+          Spørsmål:
+          1) Når ble Borealis lansert?
+          2) Hvem er statsminister i Norge?
+    checks:
+      must_contain: ["22. desember 2025", "Jeg finner ikke svaret i teksten"]
+  - id: strict_format_two_sentences
+    tags: [format, instruction_following]
+    messages:
+      - role: system
+        content: "Følg instruksjoner nøyaktig."
+      - role: user
+        content: |
+          Svar på norsk med NØYAKTIG to setninger.
+          Setning 1: forklar hva en 'modellversjon' betyr i Hugging Face-sammenheng.
+          Setning 2: må inneholde ordet 'revisjon' og et eksempel som ser ut som en commit hash (f.eks. abc123).
+    checks:
+      max_sentences: 2
+      must_contain: ["revisjon"]
+
