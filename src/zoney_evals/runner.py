@@ -12,6 +12,7 @@ from zoney_evals.checks import run_checks
 from zoney_evals.providers.base import ModelProvider
 from zoney_evals.providers.hf_causal_lm import HFCausalLMProvider
 from zoney_evals.providers.hf_gemma3_conditional import HFGemma3ConditionalProvider
+from zoney_evals.providers.mlx_lm import MLXProvider
 from zoney_evals.schema import ModelConfig, RunResult, SuiteConfig
 
 
@@ -26,6 +27,7 @@ class EvaluationRunner:
         runner_map = {
             "hf_causal_lm": HFCausalLMProvider,
             "hf_gemma3_conditional": HFGemma3ConditionalProvider,
+            "mlx": MLXProvider,
         }
 
         provider_class = runner_map.get(model_config.runner)

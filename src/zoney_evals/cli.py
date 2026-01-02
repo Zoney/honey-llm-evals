@@ -1,5 +1,6 @@
 """CLI interface using Typer."""
 
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from zoney_evals.io import create_run_dir, write_results_jsonl, write_run_metada
 from zoney_evals.preflight import run_preflight_checks
 from zoney_evals.reporting import generate_comparison_report, generate_markdown_report
 from zoney_evals.runner import EvaluationRunner
-from zoney_evals.schema import RunMetadata
+from zoney_evals.schema import Message, RunMetadata
 
 app = typer.Typer(help="Local evaluation harness for Hugging Face models")
 console = Console()
@@ -211,6 +212,78 @@ def compare(
         console.print("[green]✓ Comparison complete![/green]")
         console.print(f"[green]Report saved to: {output_dir / 'comparison.md'}[/green]")
 
+    except Exception as e:
+        console.print(f"[red]Error: {str(e)}[/red]")
+        raise typer.Exit(1)
+
+
+@app.command()
+def test(
+    model: str = typer.Argument(..., help="Model YAML file"),
+    prompt: str = typer.Argument(..., help="Prompt text to send to the model"),
+    system: str | None = typer.Option(
+        None, "--system", "-s", help="Optional system message"
+    ),
+):
+    """Test a model with a quick prompt."""
+    try:
+        # Load model config
+        model_file = Path(model)
+        if not model_file.exists():
+            console.print(f"[red]Error: Model file not found: {model}[/red]")
+            raise typer.Exit(1)
+
+        model_config = load_model_config(model_file)
+
+        # Run pre-flight checks
+        run_preflight_checks([model_config])
+
+        # Load model
+        console.print(f"[cyan]Loading model: {model_config.alias}...[/cyan]")
+        runner = EvaluationRunner()
+        provider = runner._get_provider(model_config)
+        provider.load_model()
+        console.print("[green]✓ Model loaded[/green]")
+
+        # Prepare messages
+        messages = []
+        if system:
+            messages.append(Message(role="system", content=system))
+        messages.append(Message(role="user", content=prompt))
+
+        # Generate response
+        console.print("[cyan]Generating response...[/cyan]")
+        start_time = time.time()
+        try:
+            output_text = provider.generate(messages)
+        except Exception as e:
+            console.print(f"[red]Error during generation: {str(e)}[/red]")
+            import traceback
+            console.print(f"[red]{traceback.format_exc()}[/red]")
+            raise typer.Exit(1)
+        elapsed = time.time() - start_time
+
+        # Display result
+        console.print("\n[bold]Response:[/bold]")
+        if output_text:
+            console.print(output_text)
+        else:
+            console.print("[yellow](Empty response)[/yellow]")
+        console.print(f"\n[yellow]Generated in {elapsed:.2f}s[/yellow]")
+
+    except MissingEnvVarError as e:
+        console.print(f"[red]Error: {str(e)}[/red]")
+        raise typer.Exit(1)
+    except ModelAuthError as e:
+        console.print(f"[red]Authentication Error: {str(e)}[/red]")
+        raise typer.Exit(1)
+    except ImportError as e:
+        if "PIL" in str(e) or "pillow" in str(e).lower():
+            console.print(f"[red]Error: {str(e)}[/red]")
+            console.print("[yellow]Please install pillow: uv add pillow[/yellow]")
+        else:
+            console.print(f"[red]Import Error: {str(e)}[/red]")
+        raise typer.Exit(1)
     except Exception as e:
         console.print(f"[red]Error: {str(e)}[/red]")
         raise typer.Exit(1)

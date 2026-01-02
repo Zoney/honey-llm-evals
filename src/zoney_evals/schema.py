@@ -1,6 +1,8 @@
 """Pydantic models for configuration and results."""
 
-from typing import Any
+from __future__ import annotations
+
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
@@ -12,7 +14,7 @@ class GenerationConfig(BaseModel):
     do_sample: bool = False
     temperature: float = 0.0
     top_p: float = 1.0
-    seed: int | None = 42
+    seed: Optional[int] = 42
 
 
 class ModelConfig(BaseModel):
@@ -38,10 +40,10 @@ class Message(BaseModel):
 class CheckConfig(BaseModel):
     """Check configuration for test cases."""
 
-    json_valid: bool | None = None
-    max_sentences: int | None = None
-    must_contain: list[str] | None = None
-    must_not_contain: list[str] | None = None
+    json_valid: Optional[bool] = None
+    max_sentences: Optional[int] = None
+    must_contain: Optional[list[str]] = None
+    must_not_contain: Optional[list[str]] = None
 
 
 class TestCase(BaseModel):
@@ -50,7 +52,7 @@ class TestCase(BaseModel):
     id: str
     tags: list[str] = Field(default_factory=list)
     messages: list[Message]
-    checks: CheckConfig | None = None
+    checks: Optional[CheckConfig] = None
 
 
 class SuiteConfig(BaseModel):
@@ -78,12 +80,12 @@ class RunResult(BaseModel):
     case_id: str
     prompt_messages: list[Message]
     output_text: str
-    token_count_input: int | None = None
-    token_count_output: int | None = None
+    token_count_input: Optional[int] = None
+    token_count_output: Optional[int] = None
     runtime_seconds: float
-    check_results: CheckResult | None = None
+    check_results: Optional[CheckResult] = None
     generation_config: dict[str, Any] = Field(default_factory=dict)
-    error: str | None = None
+    error: Optional[str] = None
 
 
 class RunMetadata(BaseModel):

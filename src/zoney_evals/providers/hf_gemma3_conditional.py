@@ -134,12 +134,176 @@ class HFGemma3ConditionalProvider(ModelProvider):
             torch.manual_seed(gen_config.seed)
 
         with torch.no_grad():
-            outputs = self.model.generate(**inputs, **generation_kwargs)
+            # For Gemma3, pass input_ids directly as first positional argument
+            # This is the standard way transformers models expect it
+            input_ids = inputs["input_ids"]
+            attention_mask = inputs.get("attention_mask", None)
+            
+            # Build generation kwargs with input_ids
+            # Debug: check what we're passing
+            import sys
+            print(f"DEBUG: input_ids shape={input_ids.shape}, dtype={input_ids.dtype}", file=sys.stderr)
+            print(f"DEBUG: generation_kwargs={generation_kwargs}", file=sys.stderr)
+            
+            if attention_mask is not None:
+                outputs = self.model.generate(
+                    input_ids, 
+                    attention_mask=attention_mask,
+                    **generation_kwargs
+                )
+            else:
+                outputs = self.model.generate(
+                    input_ids,
+                    **generation_kwargs
+                )
+            
+            print(f"DEBUG: outputs type={type(outputs)}, shape={outputs.shape if hasattr(outputs, 'shape') else 'N/A'}", file=sys.stderr)
 
-        # Decode the output
-        # Remove input tokens - processor includes the prompt in the output
+        # Extract only the newly generated tokens
+        # model.generate() returns the full sequence (input_ids + generated_ids)
         input_length = inputs["input_ids"].shape[1]
-        generated_ids = outputs[0][input_length:]
-        generated_text = self.processor.decode(generated_ids, skip_special_tokens=True)
+        
+        # Get the first sequence from outputs (handle batch dimension)
+        if isinstance(outputs, torch.Tensor):
+            if outputs.dim() > 1:
+                output_ids = outputs[0]
+            else:
+                output_ids = outputs
+        else:
+            output_ids = outputs[0] if len(outputs) > 0 else outputs
+        
+        # Get output length
+        if isinstance(output_ids, torch.Tensor):
+            output_length = output_ids.shape[0]
+        else:
+            output_length = len(output_ids)
+        
+        # Check if we actually got more tokens than input
+        # Note: Even if output_length == input_length, we should still try to decode
+        # as the model might have generated an EOS token or similar
+        if output_length < input_length:
+            # This shouldn't happen, but if it does, return empty
+            return ""
+        
+        # Try to get the tokenizer from the processor
+        # Gemma3 processors should have a tokenizer attribute
+        # Processors are often wrappers around tokenizers
+        tokenizer = None
+        if hasattr(self.processor, "tokenizer"):
+            tokenizer = self.processor.tokenizer
+        elif hasattr(self.processor, "_tokenizer"):
+            tokenizer = self.processor._tokenizer
+        elif hasattr(self.processor, "text_processor") and hasattr(self.processor.text_processor, "tokenizer"):
+            # Some processors nest the tokenizer
+            tokenizer = self.processor.text_processor.tokenizer
+        
+        # Extract only the newly generated tokens
+        # For Gemma3, model.generate() returns the full sequence (input + generated)
+        # We need to find where the actual generation starts/ends
+        # The output might be padded, so we need to find non-padding tokens
+        
+        # Convert to CPU for easier manipulation
+        if isinstance(output_ids, torch.Tensor):
+            output_ids_cpu = output_ids.cpu()
+        else:
+            output_ids_cpu = output_ids
+        
+        # Find where the input ends and generation begins
+        # The output should start with the input, then have generated tokens
+        # But we need to handle padding (zeros) at the end
+        
+        # Check if output starts with input (it should)
+        input_ids_cpu = inputs["input_ids"][0].cpu() if isinstance(inputs["input_ids"], torch.Tensor) else inputs["input_ids"][0]
+        
+        # Find the first position where output differs from input, or where input ends
+        # This should be where generation starts
+        generated_start = input_length
+        
+        # The model.generate() should return input + generated tokens
+        # But it might pad with zeros. We need to find where actual generation ends
+        # Check for EOS token (typically 1 or 2 for Gemma models) or find first padding
+        
+        # Get the EOS token ID from the tokenizer if available
+        eos_token_id = None
+        if tokenizer is not None:
+            eos_token_id = getattr(tokenizer, "eos_token_id", None) or getattr(tokenizer, "_eos_token_id", None)
+        
+        # Find where generation actually ends
+        # Look for EOS token or first sequence of zeros
+        generated_end = input_length
+        for i in range(input_length, min(input_length + gen_config.max_new_tokens + 10, output_length)):
+            token_val = output_ids_cpu[i].item() if isinstance(output_ids_cpu, torch.Tensor) else output_ids_cpu[i]
+            if token_val == 0:
+                # Found padding, generation ended before this
+                generated_end = i
+                break
+            elif eos_token_id is not None and token_val == eos_token_id:
+                # Found EOS token, generation ends here (inclusive)
+                generated_end = i + 1
+                break
+        else:
+            # No EOS or padding found in reasonable range, use max_new_tokens
+            generated_end = min(input_length + gen_config.max_new_tokens, output_length)
+        
+        # Extract generated tokens (excluding EOS if it's the last token)
+        generated_ids = output_ids_cpu[input_length:generated_end]
+        
+        # Get the number of generated tokens
+        if isinstance(generated_ids, torch.Tensor):
+            num_generated = generated_ids.shape[0]
+        else:
+            num_generated = len(generated_ids)
+        
+        # Debug output (temporary)
+        import sys
+        print(f"DEBUG: input_length={input_length}, output_length={output_length}, generated_end={generated_end}, num_generated={num_generated}", file=sys.stderr)
+        print(f"DEBUG: Token at position {input_length}={output_ids_cpu[input_length].item() if isinstance(output_ids_cpu, torch.Tensor) else output_ids_cpu[input_length]}", file=sys.stderr)
+        print(f"DEBUG: eos_token_id={eos_token_id}", file=sys.stderr)
+        print(f"DEBUG: output_ids[{input_length-2}:{input_length+10}]={output_ids_cpu[input_length-2:input_length+10]}", file=sys.stderr)
+        if num_generated > 0:
+            print(f"DEBUG: generated_ids={generated_ids}", file=sys.stderr)
+        
+        # If no tokens were generated, return empty
+        if num_generated == 0:
+            return ""
+        
+        # Decode the generated tokens
+        # The processor has both a decode method and a tokenizer attribute
+        # Try processor.decode first (it's the direct method)
+        try:
+            # processor.decode can handle tensors directly
+            generated_text = self.processor.decode(generated_ids, skip_special_tokens=True)
+            print(f"DEBUG: processor.decode succeeded, text length={len(generated_text)}, text={repr(generated_text[:50])}", file=sys.stderr)
+        except Exception as e:
+            print(f"DEBUG: processor.decode failed: {e}", file=sys.stderr)
+            # Fallback to tokenizer.decode
+            try:
+                if tokenizer is not None:
+                    generated_text = tokenizer.decode(generated_ids, skip_special_tokens=True)
+                    print(f"DEBUG: tokenizer.decode succeeded, text length={len(generated_text)}", file=sys.stderr)
+                else:
+                    # Last fallback: batch_decode
+                    generated_text = self.processor.batch_decode(
+                        [generated_ids], skip_special_tokens=True
+                    )[0]
+                    print(f"DEBUG: batch_decode succeeded, text length={len(generated_text)}", file=sys.stderr)
+            except Exception as e:
+                print(f"DEBUG: tokenizer.decode/batch_decode failed: {e}", file=sys.stderr)
+                # Final fallback: decode full sequence and extract difference
+                try:
+                    full_output_text = self.processor.batch_decode(
+                        [output_ids.cpu()], skip_special_tokens=True
+                    )[0]
+                    input_text = self.processor.batch_decode(
+                        [inputs["input_ids"][0].cpu()], skip_special_tokens=True
+                    )[0]
+                    
+                    # Remove input from output to get generated text
+                    if full_output_text.startswith(input_text):
+                        generated_text = full_output_text[len(input_text):]
+                    else:
+                        generated_text = ""
+                except Exception:
+                    generated_text = ""
 
         return generated_text.strip()
